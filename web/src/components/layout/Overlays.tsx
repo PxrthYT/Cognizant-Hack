@@ -49,10 +49,10 @@ export function DemoPanel() {
       </AnimatePresence>
       {waiting && (
         <div className="mx-4 mt-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-1.5 text-[12px] text-[#fcd34d]">
-          Waiting for an operator decision on the case. Approve and route it, or reject it, to continue.
+          {scene.waitingText ?? "Waiting for an operator decision on the case. Approve and route it, or reject it, to continue."}
         </div>
       )}
-      {last && <ImpactSummary />}
+      {(last || scene.id === "impact") && <ImpactSummary />}
       <div className="flex items-center gap-1.5 px-4 pb-3 pt-3">
         <Button size="xs" onClick={d.prev} disabled={d.scene === 0 || !d.snapshots[d.scene - 1]}><ChevronLeft size={12} />Previous</Button>
         <Button size="xs" disabled={d.finished} variant={d.autoplay ? "secondary" : "primary"} onClick={() => d.setAutoplay(!d.autoplay)}>
@@ -62,6 +62,7 @@ export function DemoPanel() {
         <div className="mx-1 h-4 w-px bg-line-2" />
         <Button size="xs" variant="ghost" aria-label="Skip to enforcement" onClick={() => void d.skipTo("enforce")}><SkipForward size={12} />Enforcement</Button>
         <Button size="xs" variant="ghost" aria-label="Skip to maintenance" onClick={() => void d.skipTo("maint")}><SkipForward size={12} />Maintenance</Button>
+        <Button size="xs" variant="ghost" aria-label="Skip to priority street" onClick={() => void d.skipTo("priority")}><SkipForward size={12} />Priority</Button>
         <Button size="xs" variant="ghost" className="ml-auto" onClick={() => void d.restart()}><RotateCcw size={12} />Restart</Button>
       </div>
     </motion.div>
@@ -76,7 +77,7 @@ function ImpactSummary() {
   const items = [
     ["Coverage today", pct(k.coverage), `${k.cleanedKm.toFixed(1)} of ${k.scheduledKm.toFixed(1)} km`],
     ["Streets cleaned", `${k.streetsCleaned}/${k.streetsScheduled}`, `${k.segmentsRemaining} remaining`],
-    ["Waste collected", `${k.wasteKg.toFixed(0)} kg`, "by 9 robots"],
+    ["Waste collected", `${k.wasteKg.toFixed(0)} kg`, `by ${s.robotOrder.length} robots`],
     ["Obstructions handled", `${s.incidentOrder.length}`, `${cases.filter((c) => c.status === "forwarded" || c.status === "acknowledged").length} referred after review`],
     ["Fleet availability", pct(k.availability), `${k.activeRobots} working now`],
     ["Crew-hours equivalent*", (k.cleanedKm / ASSUMPTION_KM_PER_CREW_HOUR).toFixed(1), "assumption, not measured"],
