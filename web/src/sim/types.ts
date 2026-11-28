@@ -148,6 +148,8 @@ export interface StreetSegment {
   nextCleaning: SimTime;
   debris: number;                  // estimated debris load 0..1 (1 = heavy)
   priority: "routine" | "priority";
+  /** Active dispatcher priority request covering this segment, if any. */
+  priorityRequestId?: string | null;
   incidentIds: string[];
   restriction: ParkingRestriction;
 }
@@ -179,7 +181,7 @@ export type MissionStatus = "scheduled" | "active" | "paused" | "completed" | "p
 export interface Mission {
   id: string;
   name: string;
-  kind: "routine" | "revisit" | "reassignment" | "operator";
+  kind: "routine" | "revisit" | "reassignment" | "operator" | "priority";
   robotId: string;
   stationId: string;
   segmentIds: string[];
@@ -190,6 +192,32 @@ export interface Mission {
   createdAt: SimTime;
   completedAt?: SimTime;
   note?: string;
+}
+
+export type PriorityLevel = "high" | "urgent";
+
+/**
+ * A dispatcher's order to clean a street ahead of the normal schedule, e.g. after
+ * an event left it dirtier than the rest. Tasks on these segments jump the
+ * robot's queue (urgent before high, both before routine work).
+ */
+export interface PriorityRequest {
+  id: string;
+  street: string;
+  segmentIds: string[];
+  level: PriorityLevel;
+  reason: string;
+  note?: string;
+  robotId: string;
+  missionId: string;
+  interrupt: boolean;              // robot dropped its current street to go now
+  interruptedSegmentId?: string;
+  status: "active" | "completed" | "released";
+  outcome?: string;
+  createdAt: SimTime;
+  createdBy: string;
+  startedAt: SimTime | null;       // robot began cleaning the first block
+  completedAt: SimTime | null;
 }
 
 export interface Vehicle {
@@ -377,6 +405,8 @@ export interface SimState {
   alertOrder: string[];
   recommendations: Record<string, Recommendation>;
   recOrder: string[];
+  priorityRequests: Record<string, PriorityRequest>;
+  priorityOrder: string[];
   rules: AlertRule[];
   events: SimEvent[];
   parked: ParkedVehicle[];

@@ -218,3 +218,150 @@ describe("simulation engine", () => {
     expect(cleaned / sched.length).toBeGreaterThan(0.6);
   });
 });
+
+describe("priority dispatch", () => {
+  const routineTail = (sim: Sim, robotId: string) => {
+    const r = sim.s.robots[robotId];
+    return r.queue.slice(1).map((q) => q.segmentId).filter((id) => sim.taskRank({ segmentId: id, from: 0, to: 1, missionId: "" }) === 0);
+  };
+
+  it("puts a priority street right after the street in progress, ahead of routine work", () => {
+    const sim = fresh();
+    sim.advance(H(10, 15) - sim.s.t);
+    const r = sim.s.robots["R-005"];
+    expect(r.status).toBe("cleaning");
+    const head = r.queue[0].segmentId;
+    const tail = routineTail(sim, "R-005");
+    expect(tail.length).toBeGreaterThan(1);
+    const target = tail[tail.length - 1];
+    const id = sim.dispatchPriority({ segmentIds: [target], robotId: "R-005", level: "high", reason: "Event yesterday", interrupt: false })!;
+    expect(id).toBeTruthy();
+    expect(r.queue[0].segmentId).toBe(head);
+    expect(r.queue[1].segmentId).toBe(target);
+    expect(sim.s.segments[target].priorityRequestId).toBe(id);
+    const others = tail.filter((x) => x !== target);
+    // (this street has a parked car, so the request closes with the blocked part left for the revisit)
+    const ok = sim.advanceUntil((s) => s.priorityRequests[id].status !== "active", 4 * 3600);
+    expect(ok).toBe(true);
+    expect(others.every((x) => sim.s.segments[x].cleanedAt === null)).toBe(true);
+    const req = sim.s.priorityRequests[id];
+    expect(req.status).toBe("completed");
+    expect(req.startedAt).not.toBeNull();
+    expect(req.outcome).toMatch(/blocked by a parked vehicle/);
+    expect(intervalTotal(sim.s.segments[target].cleaned)).toBeGreaterThan(sim.s.segments[target].length * 0.8);
+    expect(sim.s.segments[target].priorityRequestId).toBeNull();
+    expect(sim.s.events.some((e) => e.message.startsWith("Priority clean finished"))).toBe(true);
+  });
+
+  it("interrupt: the robot leaves its street, cleans the priority street, then resumes where it stopped", () => {
+    const sim = fresh();
+    sim.advance(H(10, 15) - sim.s.t);
+    const r = sim.s.robots["R-005"];
+    const head = r.queue[0];
+    const before = intervalTotal(sim.s.segments[head.segmentId].cleaned);
+    expect(before).toBeGreaterThan(0);
+    const target = sim.s.segmentOrder.find((sid) => sim.s.segments[sid].robotId === "R-009")!;
+    const id = sim.dispatchPriority({ segmentIds: [target], robotId: "R-005", level: "urgent", reason: "Street festival", interrupt: true })!;
+    expect(id).toBeTruthy();
+    expect(r.status).toBe("navigating");
+    expect(r.route?.segmentId).toBe(target);
+    expect(r.queue[0].segmentId).toBe(target);
+    expect(r.queue[1].segmentId).toBe(head.segmentId);
+    expect(sim.s.segments[target].robotId).toBe("R-005");
+    expect(sim.s.priorityRequests[id].interruptedSegmentId).toBe(head.segmentId);
+    expect(sim.advanceUntil((s) => s.segments[target].cleanedAt !== null, 4 * 3600)).toBe(true);
+    expect(sim.advanceUntil(() => r.currentSegmentId === head.segmentId && r.status === "cleaning", 3600)).toBe(true);
+    expect(intervalTotal(sim.s.segments[head.segmentId].cleaned)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("a docked robot leaves for a priority street before its scheduled window", () => {
+    const sim = fresh();
+    sim.advance(H(9) - sim.s.t);
+    const r = sim.s.robots["R-008"];
+    expect(["idle", "charging"]).toContain(r.status);
+    const target = sim.s.segmentOrder.find((sid) => sim.s.segments[sid].robotId === "R-008" && sim.s.segments[sid].scheduled)!;
+    expect(sim.s.segments[target].window.start).toBe(H(12));
+    sim.dispatchPriority({ segmentIds: [target], robotId: "R-008", level: "high", reason: "Market cleanup", interrupt: false });
+    sim.advance(120);
+    expect(["navigating", "cleaning"]).toContain(r.status);
+    expect(r.currentSegmentId).toBe(target);
+  });
+
+  it("re-cleans a street that was already cleaned today", () => {
+    const sim = fresh();
+    sim.advance(H(11, 30) - sim.s.t);
+    const seg = sim.s.segmentOrder.map((id) => sim.s.segments[id]).find((g) => g.robotId === "R-001" && g.cleanedAt !== null)!;
+    expect(seg).toBeTruthy();
+    const id = sim.dispatchPriority({ segmentIds: [seg.id], robotId: "R-001", level: "urgent", reason: "Event yesterday", interrupt: false })!;
+    expect(seg.cleanedAt).toBeNull();
+    expect(seg.cleaned).toEqual([]);
+    expect(seg.debris).toBeGreaterThanOrEqual(0.95);
+    expect(sim.advanceUntil(() => seg.cleanedAt !== null, 3 * 3600)).toBe(true);
+    sim.advance(60);
+    expect(sim.s.priorityRequests[id].status).toBe("completed");
+  });
+
+  it("releasing a priority puts the street back at the end of the robot's queue", () => {
+    const sim = fresh();
+    sim.advance(H(10, 15) - sim.s.t);
+    const r = sim.s.robots["R-005"];
+    const tail = routineTail(sim, "R-005");
+    const target = tail[tail.length - 1];
+    const id = sim.dispatchPriority({ segmentIds: [target], robotId: "R-005", level: "high", reason: "Event yesterday", interrupt: false })!;
+    expect(r.queue[1].segmentId).toBe(target);
+    expect(sim.releasePriority(id)).toBe(true);
+    expect(r.queue[r.queue.length - 1].segmentId).toBe(target);
+    expect(sim.s.priorityRequests[id].status).toBe("released");
+    expect(sim.s.segments[target].priorityRequestId).toBeNull();
+    expect(sim.releasePriority(id)).toBe(false);
+  });
+
+  it("urgent work goes ahead of high-priority work already queued", () => {
+    const sim = fresh();
+    sim.advance(H(10, 15) - sim.s.t);
+    const r = sim.s.robots["R-005"];
+    const tail = routineTail(sim, "R-005");
+    const [a, b] = [tail[tail.length - 1], tail[tail.length - 2]];
+    sim.dispatchPriority({ segmentIds: [a], robotId: "R-005", level: "high", reason: "Resident complaint", interrupt: false });
+    sim.dispatchPriority({ segmentIds: [b], robotId: "R-005", level: "urgent", reason: "Event yesterday", interrupt: false });
+    expect(r.queue[1].segmentId).toBe(b);
+    expect(r.queue[2].segmentId).toBe(a);
+  });
+
+  it("ranks robots by arrival and refuses unavailable robots or double priority", () => {
+    const sim = fresh();
+    sim.advance(H(12, 15) - sim.s.t);
+    sim.triggerFault("R-007");
+    const target = sim.s.segmentOrder.find((sid) => sim.s.segments[sid].robotId === "R-009")!;
+    const cands = sim.priorityCandidates([target], "urgent", false);
+    expect(cands.length).toBe(sim.s.robotOrder.length);
+    expect(cands[0].eligible).toBe(true);
+    const faulty = cands.find((c) => c.robotId === "R-007")!;
+    expect(faulty.eligible).toBe(false);
+    expect(cands.indexOf(faulty)).toBeGreaterThanOrEqual(cands.filter((c) => c.eligible).length);
+    expect(sim.dispatchPriority({ segmentIds: [target], robotId: "R-007", level: "urgent", reason: "x", interrupt: false })).toBeNull();
+    expect(sim.dispatchPriority({ segmentIds: [target], robotId: cands[0].robotId, level: "urgent", reason: "x", interrupt: false })).toBeTruthy();
+    expect(sim.dispatchPriority({ segmentIds: [target], robotId: cands[0].robotId, level: "urgent", reason: "x", interrupt: false })).toBeNull();
+  });
+
+  it("loads saved states from before priority dispatch existed", () => {
+    const state = buildInitialState(coreJson as unknown as PresetJson, "core") as Partial<ReturnType<typeof buildInitialState>>;
+    delete state.priorityRequests;
+    delete state.priorityOrder;
+    const sim = new Sim(state as ReturnType<typeof buildInitialState>);
+    sim.advance(600);
+    expect(sim.s.priorityOrder).toEqual([]);
+  });
+
+  it("a full day with an urgent interrupting dispatch still runs cleanly", () => {
+    const sim = fresh();
+    sim.advance(H(10, 30) - sim.s.t);
+    const target = sim.s.segmentOrder.find((sid) => sim.s.segments[sid].robotId === "R-009")!;
+    const best = sim.priorityCandidates([target], "urgent", true).find((c) => c.eligible)!;
+    expect(sim.dispatchPriority({ segmentIds: [target], robotId: best.robotId, level: "urgent", reason: "Event yesterday", interrupt: true })).toBeTruthy();
+    sim.advance(H(22) - sim.s.t);
+    const sched = Object.values(sim.s.segments).filter((s) => s.scheduled);
+    expect(sched.filter((s) => s.cleanedAt !== null).length / sched.length).toBeGreaterThan(0.6);
+    expect(Object.values(sim.s.priorityRequests).every((p) => p.status !== "active")).toBe(true);
+  });
+});

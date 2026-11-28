@@ -1,6 +1,7 @@
 ﻿data/
 models/*.pt
 !models/pretrain.pt
+!models/floor.pt
 .venv/
 __pycache__/
 logs/

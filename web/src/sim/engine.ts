@@ -3,7 +3,7 @@ import { cumulative, dist, gaps, intervalTotal, mergeIntervals, pointAt, slice, 
 import { nextRandom } from "./rng";
 import type {
   AlertRule, CleanTask, EnforcementCase, Incident, LngLat, MaintenanceAlert, Mission, ParkedVehicle,
-  Recommendation, Robot, Route, SegmentStatus, SimEvent, SimState, StreetSegment,
+  PriorityLevel, PriorityRequest, Recommendation, Robot, Route, SegmentStatus, SimEvent, SimState, StreetSegment,
 } from "./types";
 
 export const DEPARTMENT = "Municipal Parking Enforcement";
@@ -15,6 +15,21 @@ const BIN_PER_M = 0.018;                     // % per metre at debris 0 (scaled 
 const BIN_KG_PER_PCT = 0.25;                 // 25 kg bin
 const DOCKED: Robot["status"][] = ["idle", "charging", "maintenance"];
 const LEAD = 3 * 60;                         // robots leave the depot this long before their window
+const ROAD_FACTOR = 1.35;                    // street distance ≈ straight line × this (for quick estimates)
+export const LEVEL_RANK: Record<PriorityLevel, number> = { high: 1, urgent: 2 };
+
+/** One robot's fitness for a priority job, with the reasoning shown to the dispatcher. */
+export interface PriorityCandidate {
+  robotId: string;
+  eligible: boolean;
+  blockedReason: string | null;
+  state: string;                 // what the robot does before it can head over
+  distanceM: number;
+  eta: number;                   // estimated arrival at the street
+  batteryAfter: number;          // % left after the job (estimate)
+  shortBattery: boolean;
+  score: number;
+}
 
 export const fmtT = (t: number) => {
   const d = ((t % 86400) + 86400) % 86400;
@@ -30,6 +45,8 @@ export class Sim {
 
   constructor(state: SimState) {
     this.s = state;
+    this.s.priorityRequests ??= {};       // saves from before priority dispatch existed
+    this.s.priorityOrder ??= [];
     const occupied = new Map<string, Set<number>>();
     for (const r of Object.values(this.s.robots) as R[]) {
       if (r.docked === undefined) {
@@ -207,6 +224,8 @@ export class Sim {
     const task = r.queue[0];
     if (!task) return this.returnToStation(r.id, "No remaining work");
     const seg = this.seg(task.segmentId);
+    // The queue head changed while waiting (e.g. a priority street jumped ahead): drive there first.
+    if (dist(r.pos, pointAt(seg.coords, seg.cum, task.from).p) > 15) return this.startNextTask(r);
     if (this.s.t >= seg.window.start) {
       r.holdReason = undefined;
       this.beginCleaning(r, task);
@@ -221,7 +240,7 @@ export class Sim {
       if (s.t < m.window.start - LEAD || s.t >= m.window.end) continue;
       m.status = "active";
       const tasks = this.tasksFor(m);
-      for (const tk of tasks) if (!r.queue.some((q) => q.segmentId === tk.segmentId && q.revisit === tk.revisit)) r.queue.push(tk);
+      for (const tk of tasks) if (!r.queue.some((q) => q.segmentId === tk.segmentId && q.revisit === tk.revisit)) this.enqueue(r, tk);
       this.emit({ kind: "mission", severity: "info", robotId: r.id, missionId: m.id,
         message: `${m.name} activated · ${tasks.length} task${tasks.length === 1 ? "" : "s"}` });
       if (!tasks.length) {
@@ -329,6 +348,8 @@ export class Sim {
     r.missionId = task.missionId;
     r.holdReason = undefined;
     if (seg.cleaningStartedAt === null) seg.cleaningStartedAt = s.t;
+    const req = seg.priorityRequestId ? s.priorityRequests[seg.priorityRequestId] : undefined;
+    if (req && req.startedAt === null) req.startedAt = s.t;
     this.emit({ kind: "cleaning", severity: "info", robotId: r.id, segmentId: seg.id, missionId: task.missionId,
       message: `${r.id} ${task.revisit ? "revisiting" : "cleaning"} ${seg.name}` });
   }
@@ -452,6 +473,7 @@ export class Sim {
     }
     r.route = null;
     r.currentSegmentId = null;
+    this.refreshPriority();
     this.activateMissions(r);
     if (r.queue.length) this.startNextTask(r);
     else this.returnToStation(r.id, "Route complete");
@@ -800,6 +822,7 @@ export class Sim {
   // ------------------------------------------------------------------ minute housekeeping
   private minuteTick() {
     const s = this.s;
+    this.refreshPriority();
     for (const id of s.robotOrder) {
       const r = this.robot(id);
       if (r.status !== "offline") {
@@ -899,14 +922,9 @@ export class Sim {
     for (const sid of segmentIds) {
       const seg = this.seg(sid);
       if (seg.robotId === toId) continue;
-      const from = this.robot(seg.robotId);
-      from.queue = from.queue.filter((q) => q.segmentId !== sid);
-      if (from.currentSegmentId === sid && (from.status === "cleaning" || from.status === "navigating" || from.status === "idle")) {
-        from.route = null;
-        from.currentSegmentId = null;
-        if (from.queue.length) this.startNextTask(from);
-        else if (!from.docked) this.returnToStation(from.id, "Segment handed to another robot");
-      }
+      this.releaseSegment(this.robot(seg.robotId), sid, "Segment handed to another robot");
+      const req = seg.priorityRequestId ? s.priorityRequests[seg.priorityRequestId] : undefined;
+      if (req?.status === "active") req.robotId = toId;
       seg.robotId = toId;
       seg.stationId = to.stationId;
       seg.scheduled = true;
@@ -927,6 +945,17 @@ export class Sim {
     else if (to.status !== "cleaning" && to.status !== "navigating" && to.status !== "returning" && to.queue.length && !to.route) this.startNextTask(to);
     this.log("Reassigned", `${moved.map((x) => this.seg(x).name).join(", ")} → ${toId}`, { robotId: toId, missionId: id });
     return id;
+  }
+
+  /** Take a segment's work away from a robot; if it was on it, it moves on to its next task. */
+  private releaseSegment(from: R, sid: string, reason: string) {
+    from.queue = from.queue.filter((q) => q.segmentId !== sid);
+    if (from.currentSegmentId === sid && (from.status === "cleaning" || from.status === "navigating" || from.status === "idle")) {
+      from.route = null;
+      from.currentSegmentId = null;
+      if (from.queue.length) this.startNextTask(from);
+      else if (!from.docked) this.returnToStation(from.id, reason);
+    }
   }
 
   canScheduleSegment(seg: StreetSegment) {
@@ -980,6 +1009,331 @@ export class Sim {
     const id = this.createRevisit(seg, robotId, at, "Scheduled by operator");
     this.log("Scheduled revisit", `${seg.name} at ${fmtT(at)} by ${robotId}`, { robotId, missionId: id });
     return id;
+  }
+
+  // ------------------------------------------------------------------ priority dispatch
+  // A dispatcher can push a street to the front of a robot's work, e.g. after an
+  // event left it dirtier than usual. Ordering is by rank only (urgent > high >
+  // routine); a task already in progress is never cut unless the dispatcher asks.
+
+  /** Queue rank of a task: urgent 2, high 1, everything else 0. */
+  taskRank(t: CleanTask) {
+    const id = this.seg(t.segmentId).priorityRequestId;
+    const req = id ? this.s.priorityRequests[id] : undefined;
+    return req?.status === "active" ? LEVEL_RANK[req.level] : 0;
+  }
+
+  /** True while the robot is driving to or cleaning the task at the head of its queue. */
+  private busyOnHead(r: R) {
+    return !!r.route && r.route.dest === "segment" && r.queue.length > 0 && r.queue[0].segmentId === r.route.segmentId;
+  }
+
+  /** Insert ahead of every lower-ranked task, never in front of the task in progress. */
+  private enqueue(r: R, task: CleanTask) {
+    const rank = this.taskRank(task);
+    if (rank > 0) {
+      for (let i = this.busyOnHead(r) ? 1 : 0; i < r.queue.length; i++) {
+        if (this.taskRank(r.queue[i]) < rank) {
+          r.queue.splice(i, 0, task);
+          return;
+        }
+      }
+    }
+    r.queue.push(task);
+  }
+
+  /** Seconds of work a queued task still needs (driving there included). */
+  private taskSeconds(r: R, task: CleanTask, head: boolean) {
+    const len = Math.abs(task.to - task.from);
+    if (head && r.route?.kind === "clean") return (r.route.length - r.route.progress) / r.speedClean;
+    if (head && r.route?.kind === "transit") return (r.route.length - r.route.progress) / TRANSIT_SPEED + len / r.speedClean;
+    return len / r.speedClean + 150;
+  }
+
+  /** A robot heading home for a routine reason can be turned around for priority work. */
+  private returnIsRedirectable(r: R) {
+    return r.status === "returning" && !/battery|bin|thermal|maintenance|fault/i.test(r.returnReason ?? "")
+      && r.telemetry.battery >= 35 && r.telemetry.binFill < 80 && !r.maintenanceFlag
+      && !r.faults.some((f) => f.severity === "critical");
+  }
+
+  unavailableReason(r: Robot): string | null {
+    if (r.status === "offline") return `${r.id} is offline`;
+    if (r.status === "maintenance" || r.maintenanceFlag) return `${r.id} is held for maintenance`;
+    if (r.faults.some((f) => f.severity === "critical")) return `${r.id} has a critical fault`;
+    if (r.status === "paused") return `${r.id} is paused by an operator`;
+    return null;
+  }
+
+  /** Why a segment can't be prioritized right now (null = it can). */
+  segmentPriorityBlock(seg: StreetSegment, robotId?: string): string | null {
+    const req = seg.priorityRequestId ? this.s.priorityRequests[seg.priorityRequestId] : undefined;
+    if (req?.status === "active") return `already prioritized (${req.id})`;
+    const owner = this.robot(seg.robotId);
+    if (owner.id !== robotId && owner.currentSegmentId === seg.id && (owner.status === "blocked" || owner.status === "paused")) {
+      return `${owner.id} is holding on this block`;
+    }
+    if (intervalTotal(gaps(mergeIntervals(seg.blocked.filter((b) => !b.resolved)), seg.length)) < 2) return "fully blocked by a parked vehicle";
+    return null;
+  }
+
+  checkPriority(p: { segmentIds: string[]; robotId: string }): string | null {
+    const s = this.s;
+    const r = s.robots[p.robotId];
+    if (!r) return "Choose a robot";
+    const down = this.unavailableReason(r);
+    if (down) return down;
+    if (s.t > s.dayEnd - 15 * 60) return "Too close to the end of the operating day";
+    if (!p.segmentIds.length) return "Select at least one block";
+    for (const sid of p.segmentIds) {
+      const seg = s.segments[sid];
+      if (!seg) return `Unknown segment ${sid}`;
+      const why = this.segmentPriorityBlock(seg, p.robotId);
+      if (why) return `${seg.name}: ${why}`;
+    }
+    return null;
+  }
+
+  /** Metres a priority clean of these segments would cover (cleaned-today streets are cleaned again). */
+  priorityMeters(segmentIds: string[]) {
+    return segmentIds.reduce((a, id) => {
+      const seg = this.seg(id);
+      const cover = mergeIntervals([...(seg.cleanedAt !== null ? [] : seg.cleaned), ...seg.blocked.filter((b) => !b.resolved)]);
+      return a + intervalTotal(gaps(cover, seg.length));
+    }, 0);
+  }
+
+  /** Rank every robot for a priority job by estimated arrival. Rules, not ML: every number is shown. */
+  priorityCandidates(segmentIds: string[], level: PriorityLevel, interrupt: boolean): PriorityCandidate[] {
+    const s = this.s;
+    const segs = segmentIds.map((id) => s.segments[id]).filter(Boolean);
+    if (!segs.length) return [];
+    const rank = LEVEL_RANK[level];
+    const meters = this.priorityMeters(segmentIds);
+    const ends = segs.flatMap((g) => [g.coords[0], g.coords[g.coords.length - 1]]);
+    const out: PriorityCandidate[] = [];
+    for (const id of s.robotOrder) {
+      const r = this.robot(id);
+      const T = r.telemetry;
+      const blockedReason = this.unavailableReason(r);
+      const d = Math.min(...ends.map((p) => dist(r.pos, p)));
+      let travel = (d * ROAD_FACTOR) / TRANSIT_SPEED;
+      let wait = 0;
+      let battery = T.battery;
+      let state: string;
+      const need = /battery/i.test(r.returnReason ?? "") ? 90 : 35;
+      const busy = this.busyOnHead(r);
+      if (r.docked) {
+        const st = this.station(r);
+        if (r.chargeFaultUntil && s.t < r.chargeFaultUntil && battery < need) wait += r.chargeFaultUntil - s.t;
+        if (battery < need) {
+          wait += (need - battery) / CHARGE_RATE;
+          battery = need;
+          state = `Charging at ${st.name}; leaves at ${need}%`;
+        } else state = `Docked at ${st.name}`;
+      } else if (r.status === "returning") {
+        if (this.returnIsRedirectable(r)) state = "Returning to station; will be turned around";
+        else {
+          wait += (r.route ? (r.route.length - r.route.progress) / 1.5 : 0) + Math.max(0, need - battery) / CHARGE_RATE;
+          battery = Math.max(battery, need);
+          state = `Must recharge first (${(r.returnReason ?? "returning").toLowerCase()})`;
+          travel = (Math.min(...ends.map((p) => dist(this.station(r).pos, p))) * ROAD_FACTOR) / TRANSIT_SPEED;
+        }
+      } else if (busy) {
+        const head = r.queue[0];
+        const hseg = this.seg(head.segmentId);
+        if (segmentIds.includes(head.segmentId)) {
+          travel = 0;
+          state = `Already on ${hseg.name}`;
+        } else if (interrupt && this.taskRank(head) < rank && (r.status === "cleaning" || r.status === "navigating")) {
+          state = `Interrupts ${hseg.name}`;
+        } else {
+          wait += this.taskSeconds(r, head, true);
+          state = `Finishes ${hseg.name} first`;
+        }
+      } else state = r.status === "blocked" ? "Holding at an obstruction" : "Waiting in the field";
+      if (r.status === "blocked" && r.holdUntil) wait += Math.max(0, r.holdUntil - s.t);
+      const ahead = r.queue.filter((q, i) => !(busy && i === 0) && !segmentIds.includes(q.segmentId) && this.taskRank(q) >= rank);
+      if (ahead.length) {
+        wait += ahead.reduce((a, q) => a + this.taskSeconds(r, q, false), 0);
+        state += ` · ${ahead.length} priority task${ahead.length > 1 ? "s" : ""} ahead`;
+      }
+      const usePct = meters * BATTERY_PER_M * (100 / Math.max(50, T.batteryHealth)) + travel * BATTERY_TRANSIT_PER_S;
+      const batteryAfter = battery - usePct;
+      const shortBattery = batteryAfter < 15;
+      const eta = s.t + wait + travel;
+      out.push({ robotId: id, eligible: !blockedReason, blockedReason, state, distanceM: d, eta, batteryAfter, shortBattery,
+        score: eta + (shortBattery ? 45 * 60 : 0) + (blockedReason ? 1e9 : 0) });
+    }
+    return out.sort((a, b) => a.score - b.score);
+  }
+
+  /** Order segments so the robot drives the shortest hop to each next one. */
+  private chainFrom(start: LngLat, segs: StreetSegment[]) {
+    const left = [...segs];
+    const out: StreetSegment[] = [];
+    let at = start;
+    while (left.length) {
+      let best = 0;
+      let bestD = Infinity;
+      let exit = at;
+      left.forEach((g, i) => {
+        const a = g.coords[0];
+        const b = g.coords[g.coords.length - 1];
+        const da = dist(at, a);
+        const db = dist(at, b);
+        if (Math.min(da, db) < bestD) {
+          bestD = Math.min(da, db);
+          best = i;
+          exit = da <= db ? b : a;
+        }
+      });
+      out.push(left.splice(best, 1)[0]);
+      at = exit;
+    }
+    return out;
+  }
+
+  /**
+   * Dispatcher order: clean these segments before the robot's other work.
+   * `interrupt` stops the street the robot is on now (its progress is kept and it resumes afterwards).
+   */
+  dispatchPriority(p: { segmentIds: string[]; robotId: string; level: PriorityLevel; reason: string; note?: string; interrupt: boolean; street?: string }) {
+    const s = this.s;
+    const ids = [...new Set(p.segmentIds)];
+    if (this.checkPriority({ segmentIds: ids, robotId: p.robotId })) return null;
+    const r = this.robot(p.robotId);
+    const rank = LEVEL_RANK[p.level];
+    const segs = this.chainFrom(r.pos, ids.map((id) => this.seg(id)));
+    const streets = [...new Set(segs.map((g) => g.street))];
+    const street = p.street ?? (streets.length === 1 ? streets[0] : segs.map((g) => g.name).join(", "));
+    const reqId = this.nextId("PRI", 3);
+    const mid = this.nextId("M-PR", 3);
+    const end = Math.min(s.dayEnd, s.t + 4 * 3600);
+
+    for (const seg of segs) {
+      const owner = this.robot(seg.robotId);
+      if (owner.id !== r.id) this.releaseSegment(owner, seg.id, "Street handed to a priority dispatch");
+      if (seg.cleanedAt !== null) {            // cleaned earlier today, dirty again
+        seg.cleaned = [];
+        seg.cleanedAt = null;
+        seg.cleaningStartedAt = null;
+      }
+      seg.robotId = r.id;
+      seg.stationId = r.stationId;
+      seg.scheduled = true;
+      seg.window = { start: s.t, end };
+      seg.nextCleaning = s.t;
+      seg.priority = "priority";
+      seg.debris = Math.max(seg.debris, p.level === "urgent" ? 0.95 : 0.85);
+      seg.priorityRequestId = reqId;
+    }
+    for (const id of s.missionOrder) {
+      const m = s.missions[id];
+      if (!["scheduled", "active", "paused"].includes(m.status) || m.kind === "revisit") continue;
+      const before = m.segmentIds.length;
+      m.segmentIds = m.segmentIds.filter((sid) => !ids.includes(sid));
+      if (before && !m.segmentIds.length) m.status = "cancelled";
+    }
+    const m: Mission = {
+      id: mid, name: `Priority · ${street}`, kind: "priority", robotId: r.id, stationId: r.stationId, segmentIds: segs.map((g) => g.id),
+      window: { start: s.t, end }, priority: "priority", status: "active", createdBy: s.operator, createdAt: s.t, note: p.reason,
+    };
+    s.missions[mid] = m;
+    s.missionOrder.push(mid);
+    const req: PriorityRequest = {
+      id: reqId, street, segmentIds: m.segmentIds, level: p.level, reason: p.reason, note: p.note?.trim() || undefined,
+      robotId: r.id, missionId: mid, interrupt: p.interrupt, status: "active",
+      createdAt: s.t, createdBy: s.operator, startedAt: null, completedAt: null,
+    };
+    s.priorityRequests[reqId] = req;
+    s.priorityOrder.push(reqId);
+
+    // Put the work in the robot's queue by rank.
+    const busy = this.busyOnHead(r);
+    const head = busy ? r.queue[0] : undefined;
+    const covered = head && ids.includes(head.segmentId) ? head.segmentId : null;
+    if (head && covered && !head.revisit) {
+      head.missionId = mid;
+      if (r.route?.kind === "clean") req.startedAt = s.t;
+    }
+    r.queue = r.queue.filter((q, i) => (busy && i === 0) || q.revisit || !ids.includes(q.segmentId));
+    const tasks = this.tasksFor(m).filter((t) => t.segmentId !== covered);
+    for (const t of tasks) this.enqueue(r, t);
+
+    this.log("Priority dispatch", `${street} → ${r.id} · ${p.level} · ${p.reason}`, { robotId: r.id, segmentId: segs[0].id, missionId: mid });
+
+    if (head && !covered && tasks.length && p.interrupt && this.taskRank(head) < rank && (r.status === "cleaning" || r.status === "navigating")) {
+      const hseg = this.seg(head.segmentId);
+      if (r.route?.kind === "clean") head.from = this.segPos(r.route, r.route.progress);
+      r.queue.shift();
+      const at = r.queue.findIndex((q) => this.taskRank(q) < rank);
+      r.queue.splice(at < 0 ? r.queue.length : at, 0, head);   // resume right after the priority work
+      r.route = null;
+      r.boost = false;
+      req.interruptedSegmentId = hseg.id;
+      this.emit({ kind: "dispatch", severity: "warning", robotId: r.id, segmentId: hseg.id, missionId: mid,
+        message: `${r.id} left ${hseg.name} (${Math.round(this.segmentProgress(hseg) * 100)}% done) for priority street ${street}; it resumes afterwards` });
+      this.startNextTask(r);
+    } else if (r.status === "returning" && this.returnIsRedirectable(r) && r.queue.length) {
+      r.route = null;
+      r.returnReason = undefined;
+      r.dockAt = undefined;
+      this.startNextTask(r);
+    }
+    return reqId;
+  }
+
+  /** Dispatcher cancels the priority: the streets stay scheduled but go to the back of the robot's queue. */
+  releasePriority(id: string) {
+    const req = this.s.priorityRequests[id];
+    if (!req || req.status !== "active") return false;
+    req.status = "released";
+    req.completedAt = this.s.t;
+    req.outcome = "Returned to normal order by the dispatcher";
+    const robots = new Set<string>();
+    for (const sid of req.segmentIds) {
+      const g = this.seg(sid);
+      if (g.priorityRequestId === id) g.priorityRequestId = null;
+      robots.add(g.robotId);
+    }
+    for (const rid of robots) {
+      const r = this.robot(rid);
+      const keep = this.busyOnHead(r) ? 1 : 0;
+      const rest = r.queue.slice(keep);
+      r.queue = [...r.queue.slice(0, keep), ...rest.filter((q) => !req.segmentIds.includes(q.segmentId)), ...rest.filter((q) => req.segmentIds.includes(q.segmentId))];
+    }
+    this.log("Released priority", `${req.street} back to normal order`, { robotId: req.robotId, missionId: req.missionId });
+    return true;
+  }
+
+  /** Close requests whose streets are done (or only blocked sections are left). */
+  private refreshPriority() {
+    const s = this.s;
+    for (const id of s.priorityOrder) {
+      const req = s.priorityRequests[id];
+      if (req.status !== "active") continue;
+      const segs = req.segmentIds.map((sid) => this.seg(sid));
+      const pending = segs.some((g) => {
+        if (g.cleanedAt !== null) return false;
+        const owner = this.robot(g.robotId);
+        return owner.currentSegmentId === g.id || owner.queue.some((q) => q.segmentId === g.id)
+          || s.missionOrder.some((mid) => {
+            const m = s.missions[mid];
+            return m.status === "scheduled" && m.kind !== "revisit" && m.robotId === owner.id && m.segmentIds.includes(g.id);
+          });
+      });
+      if (pending) continue;
+      const done = segs.every((g) => g.cleanedAt !== null);
+      const blockedM = segs.reduce((a, g) => a + intervalTotal(g.blocked.filter((b) => !b.resolved)), 0);
+      req.status = "completed";
+      req.completedAt = s.t;
+      req.outcome = done ? `Cleaned in ${Math.round((s.t - req.createdAt) / 60)} min`
+        : blockedM > 0 ? `Cleaned except ${Math.round(blockedM)} m blocked by a parked vehicle (revisit scheduled)` : "Ended with work left";
+      for (const g of segs) if (g.priorityRequestId === id) g.priorityRequestId = null;
+      this.emit({ kind: "dispatch", severity: done ? "success" : "warning", robotId: req.robotId, segmentId: req.segmentIds[0], missionId: req.missionId,
+        message: `Priority clean ${done ? "complete" : "finished"}: ${req.street} · ${req.outcome}` });
+    }
   }
 
   acceptRecommendation(id: string) {

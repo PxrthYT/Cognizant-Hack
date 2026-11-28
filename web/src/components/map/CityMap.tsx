@@ -8,7 +8,7 @@ import type { Frame } from "@/sim/replay";
 import type { Interval, LngLat, RobotStatus, SegmentStatus, StreetSegment } from "@/sim/types";
 import { onSimFrame, useSim } from "@/store/sim";
 import { useUi } from "@/store/ui";
-import { ROBOT_COLOR, SEGMENT_COLOR, cn } from "@/lib/utils";
+import { PRIORITY_COLOR, ROBOT_COLOR, SEGMENT_COLOR, cn } from "@/lib/utils";
 
 // Free vector basemap, no API key (OpenFreeMap, data © OpenMapTiles © OpenStreetMap contributors).
 const BASEMAP_URL = "https://tiles.openfreemap.org/styles/dark";
@@ -121,10 +121,13 @@ export function CityMap({ className, frame = null, showZones = true, showRoutes 
       map.addSource("segs-full", { type: "geojson", data: fc([]) });
       map.addSource("route", { type: "geojson", data: fc([]) });
       map.addSource("sel", { type: "geojson", data: fc([]) });
+      map.addSource("prio", { type: "geojson", data: fc([]) });
       map.addLayer({ id: "zones-fill", type: "fill", source: "zones", paint: { "fill-color": "#22d3ee", "fill-opacity": 0.035 } });
       map.addLayer({ id: "zones-line", type: "line", source: "zones", paint: { "line-color": "#2c5466", "line-width": 1, "line-dasharray": [3, 3] } });
       map.addLayer({ id: "sel-glow", type: "line", source: "sel", layout: { "line-cap": "round", "line-join": "round" },
         paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 7, 17, 14], "line-opacity": 0.22, "line-blur": 2 } });
+      map.addLayer({ id: "prio-glow", type: "line", source: "prio", layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": ["get", "color"], "line-width": ["interpolate", ["linear"], ["zoom"], 13, 11, 17, 22], "line-opacity": 0.45, "line-blur": 3 } });
       map.addLayer({ id: "segs-casing", type: "line", source: "segs", layout: { "line-cap": "round", "line-join": "round" },
         paint: { "line-color": "#04070c", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 4.5, 17, 10], "line-opacity": 0.85 } });
       map.addLayer({ id: "segs-line", type: "line", source: "segs", layout: { "line-cap": "round", "line-join": "round" },
@@ -274,6 +277,15 @@ export function CityMap({ className, frame = null, showZones = true, showRoutes 
     });
     (map.getSource("segs") as GeoJSONSource | undefined)?.setData(fc(feats));
 
+    // ---- dispatcher priority streets (live only)
+    const prioFeats: Feature[] = [];
+    if (live) for (const pid of s.priorityOrder ?? []) {
+      const req = s.priorityRequests[pid];
+      if (req.status !== "active") continue;
+      for (const sid of req.segmentIds) prioFeats.push(line(s.segments[sid].coords, { id: sid, color: PRIORITY_COLOR[req.level] }));
+    }
+    (map.getSource("prio") as GeoJSONSource | undefined)?.setData(fc(prioFeats));
+
     // ---- selection highlight
     const selFeats: Feature[] = [];
     if (sel?.kind === "segment" && s.segments[sel.id]) selFeats.push(line(s.segments[sel.id].coords, { id: sel.id }));
@@ -409,6 +421,7 @@ export function MapLegend({ className }: { className?: string }) {
     [SEGMENT_COLOR.scheduled, "Scheduled"],
     [SEGMENT_COLOR.blocked, "Blocked / intervention"],
     [SEGMENT_COLOR.inactive, "Not scheduled"],
+    [PRIORITY_COLOR.high, "Priority dispatch (glow)"],
   ];
   return (
     <div className={cn("pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-bg/85 px-2.5 py-1.5 text-[11px] text-ink-2 backdrop-blur", className)}>

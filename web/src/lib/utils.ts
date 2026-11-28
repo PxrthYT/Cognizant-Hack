@@ -29,6 +29,9 @@ export const ROBOT_COLOR: Record<RobotStatus, string> = {
   offline: "#64748b",
 };
 
+/** Dispatcher priority: urgent and high. Distinct from the amber "scheduled" and red "blocked" street colors. */
+export const PRIORITY_COLOR = { urgent: "#fb7185", high: "#f472b6" } as const;
+
 export const SEVERITY_COLOR: Record<Severity | "success", string> = {
   info: "#7dd3fc",
   warning: "#f59e0b",

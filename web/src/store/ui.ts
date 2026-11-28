@@ -30,8 +30,18 @@ export interface Settings {
   visionBridgeUrl: string;
 }
 
+/** Open request for the priority dispatch dialog, optionally pre-filled. */
+export interface PriorityDraft {
+  seq: number;
+  segmentId?: string;
+  robotId?: string;
+}
+
 interface UiStore {
   page: PageId;
+  priorityDraft: PriorityDraft | null;
+  openPriority: (p?: { segmentId?: string; robotId?: string }) => void;
+  closePriority: () => void;
   param: string | null;            // e.g. robot id on the fleet page
   selection: Selection;
   followRobotId: string | null;
@@ -70,7 +80,10 @@ export const useUi = create<UiStore>()(
       followRobotId: null,
       mapCommand: null,
       paletteOpen: false,
+      priorityDraft: null,
       settings: DEFAULT_SETTINGS,
+      openPriority: (p = {}) => set({ priorityDraft: { ...p, seq: (get().priorityDraft?.seq ?? 0) + 1 } }),
+      closePriority: () => set({ priorityDraft: null }),
       navigate(page, param = null) {
         const hash = `#/${page}${param ? `/${encodeURIComponent(param)}` : ""}`;
         if (window.location.hash !== hash) window.history.pushState(null, "", hash);
