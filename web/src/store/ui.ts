@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { LngLat } from "@/sim/types";
+import type { LngLat, PriorityLevel } from "@/sim/types";
 
 export type PageId =
   | "command" | "map" | "fleet" | "stations" | "missions" | "incidents" | "maintenance" | "analytics" | "hardware" | "settings";
@@ -31,16 +31,23 @@ export interface Settings {
 }
 
 /** Open request for the priority dispatch dialog, optionally pre-filled. */
-export interface PriorityDraft {
+export interface PriorityDraft extends PriorityPrefill {
   seq: number;
+}
+export interface PriorityPrefill {
   segmentId?: string;
   robotId?: string;
+  street?: string;            // pick every available block of this street
+  level?: PriorityLevel;
+  reason?: string;
+  note?: string;
+  interrupt?: boolean;
 }
 
 interface UiStore {
   page: PageId;
   priorityDraft: PriorityDraft | null;
-  openPriority: (p?: { segmentId?: string; robotId?: string }) => void;
+  openPriority: (p?: PriorityPrefill) => void;
   closePriority: () => void;
   param: string | null;            // e.g. robot id on the fleet page
   selection: Selection;

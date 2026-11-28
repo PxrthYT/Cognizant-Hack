@@ -10,7 +10,7 @@ import { priorityView } from "@/sim/selectors";
 import type { LngLat, PriorityLevel, PriorityRequest } from "@/sim/types";
 import { useEngine, useSim } from "@/store/sim";
 import { toast } from "@/store/toast";
-import { useUi } from "@/store/ui";
+import { useUi, type PriorityPrefill } from "@/store/ui";
 import { PRIORITY_COLOR, cn } from "@/lib/utils";
 
 const REASONS = ["Event yesterday", "Festival or parade", "Market day", "Storm debris", "Resident complaints", "Other"];
@@ -26,25 +26,26 @@ export function PriorityDispatchDialog() {
   const draft = useUi((s) => s.priorityDraft);
   const close = useUi((s) => s.closePriority);
   if (!draft) return null;
-  return <PriorityForm key={draft.seq} segmentId={draft.segmentId} robotId={draft.robotId} onClose={close} />;
+  return <PriorityForm key={draft.seq} {...draft} onClose={close} />;
 }
 
-function PriorityForm({ segmentId, robotId, onClose }: { segmentId?: string; robotId?: string; onClose: () => void }) {
+function PriorityForm({ segmentId, robotId, onClose, ...pre }: PriorityPrefill & { onClose: () => void }) {
   const sim = useEngine();
   const act = useSim((x) => x.act);
   const flyTo = useUi((x) => x.flyTo);
   const s = sim.s;
-  const initialStreet = segmentId ? s.segments[segmentId]?.street ?? "" : "";
+  const initialStreet = pre.street ?? (segmentId ? s.segments[segmentId]?.street ?? "" : "");
   const [street, setStreet] = useState(initialStreet);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string[]>(() => {
+    if (pre.street) return s.segmentOrder.filter((id) => s.segments[id].street === pre.street && !sim.segmentPriorityBlock(s.segments[id]));
     if (segmentId) return [segmentId];
     return [];
   });
-  const [level, setLevel] = useState<PriorityLevel>("high");
-  const [reason, setReason] = useState(REASONS[0]);
-  const [note, setNote] = useState("");
-  const [interrupt, setInterrupt] = useState(false);
+  const [level, setLevel] = useState<PriorityLevel>(pre.level ?? "high");
+  const [reason, setReason] = useState(pre.reason && REASONS.includes(pre.reason) ? pre.reason : REASONS[0]);
+  const [note, setNote] = useState(pre.note ?? "");
+  const [interrupt, setInterrupt] = useState(pre.interrupt ?? false);
   const [robotChoice, setRobotChoice] = useState<string | null>(robotId ?? null);
 
   const streets = useMemo(() => {
