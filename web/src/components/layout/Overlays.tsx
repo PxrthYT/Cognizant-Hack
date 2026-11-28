@@ -1,7 +1,7 @@
 import * as RDialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Bot, ChevronLeft, ChevronRight, MapPin, Pause, Play, RotateCcw, Search, ShieldAlert, SkipForward, Warehouse, X,
+  Bot, ChevronLeft, ChevronRight, MapPin, Pause, Play, RotateCcw, Search, ShieldAlert, Siren, SkipForward, Warehouse, X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { SCENES, useDemo } from "@/demo/demo";
@@ -101,7 +101,7 @@ interface Item { id: string; label: string; sub: string; icon: React.ReactNode; 
 export function CommandPalette() {
   const open = useUi((s) => s.paletteOpen);
   const setOpen = useUi((s) => s.setPalette);
-  const { navigate, select, flyTo } = useUi.getState();
+  const { navigate, select, flyTo, openPriority } = useUi.getState();
   const sim = useEngine();
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
@@ -123,6 +123,7 @@ export function CommandPalette() {
       ["missions", "Cleaning Missions"], ["incidents", "Incidents & Enforcement"], ["maintenance", "Maintenance"], ["analytics", "Analytics & Reports"],
       ["hardware", "Hardware Prototype"], ["settings", "Settings"]];
     return [
+      { id: "a:priority", label: "Prioritize a street…", sub: "Priority dispatch", icon: <Siren size={14} />, run: () => openPriority() },
       ...pages.map(([id, label]) => ({ id: `p:${id}`, label, sub: "Page", icon: <ChevronRight size={14} />, run: () => navigate(id) })),
       ...s.robotOrder.slice(0, 120).map((id) => ({ id: `r:${id}`, label: id, sub: `Robot · ${s.stations[s.robots[id].stationId].name}`, icon: <Bot size={14} />,
         run: () => { select({ kind: "robot", id }); flyTo({ center: s.robots[id].pos, zoom: 16 }); } })),

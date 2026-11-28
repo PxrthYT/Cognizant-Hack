@@ -1,10 +1,11 @@
-import { Activity, AlertTriangle, CheckCircle2, Layers, Navigation, Route, ShieldAlert, Wrench } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Layers, Navigation, Route, ShieldAlert, Siren, Wrench } from "lucide-react";
+import { LevelPill } from "@/components/dispatch/PriorityDispatch";
 import { useState, type ReactNode } from "react";
 import { CityMap, MapLegend } from "@/components/map/CityMap";
 import { EventRow, RobotStatusPill, SeverityIcon } from "@/components/common/status";
 import { Metric, Progress, Switch, Tag } from "@/components/ui";
 import { fmtT } from "@/sim/engine";
-import { caseVisible, kpis, robotRouteProgress } from "@/sim/selectors";
+import { caseVisible, kpis, priorityView, robotRouteProgress } from "@/sim/selectors";
 import { useEngine } from "@/store/sim";
 import { useUi } from "@/store/ui";
 import { ROBOT_COLOR, cn, pct } from "@/lib/utils";
@@ -73,7 +74,8 @@ function FeedSection({ title, icon, count, children, tone }: { title: string; ic
 export function OperationsPanel() {
   const sim = useEngine();
   const s = sim.s;
-  const { select, navigate } = useUi.getState();
+  const { select, navigate, openPriority } = useUi.getState();
+  const prio = (s.priorityOrder ?? []).map((id) => s.priorityRequests[id]).filter((p) => p.status === "active");
   const active = s.robotOrder.map((id) => s.robots[id]).filter((r) => r.status === "cleaning" || r.status === "navigating" || r.status === "blocked");
   const alerts = s.alertOrder.map((a) => s.alerts[a]).filter((a) => a.resolvedAt === null).sort((a, b) => (a.severity === "critical" ? -1 : 0) - (b.severity === "critical" ? -1 : 0) || b.openedAt - a.openedAt);
   const priority = alerts.filter((a) => a.ruleId === "battery-low" || a.ruleId === "bin-full" || a.ruleId === "motor-temp" || a.ruleId === "link-lost");
@@ -105,6 +107,18 @@ export function OperationsPanel() {
               </button>
             );
           })}
+        </FeedSection>
+        <FeedSection title="Priority streets" icon={<Siren size={13} />} count={prio.length} tone="#f472b6">
+          {prio.map((p) => {
+            const v = priorityView(sim, p);
+            return (
+              <button key={p.id} type="button" onClick={() => select({ kind: "segment", id: p.segmentIds[0] })} className="w-full rounded-md px-2 py-1.5 text-left hover:bg-elevated">
+                <div className="flex items-center gap-2"><LevelPill level={p.level} /><span className="min-w-0 flex-1 truncate text-[12px]">{p.street}</span><span className="text-[11px] text-ink-3">{v.label}</span></div>
+                <div className="mt-0.5 truncate text-[11px] text-ink-3">{p.reason} · {v.detail}</div>
+              </button>
+            );
+          })}
+          <button type="button" onClick={() => openPriority()} className="w-full rounded-md px-2 py-1.5 text-left text-[11.5px] text-accent hover:bg-elevated">+ Prioritize a street</button>
         </FeedSection>
         <FeedSection title="Priority alerts" icon={<AlertTriangle size={13} />} count={priority.length} tone="#ef4444">
           {priority.length === 0 && <div className="px-2 py-1 text-[11.5px] text-ink-3">No priority alerts.</div>}

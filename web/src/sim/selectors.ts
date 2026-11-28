@@ -2,7 +2,7 @@
 import type { Sim } from "./engine";
 import { fmtT } from "./engine";
 import { intervalTotal } from "./geo";
-import type { EnforcementCase, Robot, RobotStatus, SegmentStatus, SimState } from "./types";
+import type { EnforcementCase, PriorityRequest, Robot, RobotStatus, SegmentStatus, SimState } from "./types";
 
 export const ACTIVE_STATUSES: RobotStatus[] = ["cleaning", "navigating", "returning", "blocked"];
 
@@ -138,4 +138,55 @@ export function healthScore(r: Robot) {
 
 export function healthColor(score: number) {
   return score >= 80 ? "#10b981" : score >= 60 ? "#f59e0b" : "#ef4444";
+}
+
+export interface PriorityView {
+  label: string;
+  detail: string;
+  color: string;
+  progress: number;
+  eta: number | null;
+}
+
+/** Live, plain-language status of a dispatcher priority request. */
+export function priorityView(sim: Sim, req: PriorityRequest): PriorityView {
+  const s = sim.s;
+  const segs = req.segmentIds.map((id) => s.segments[id]);
+  const total = segs.reduce((a, g) => a + g.length, 0);
+  const progress = total ? segs.reduce((a, g) => a + Math.min(g.length, intervalTotal(g.cleaned)), 0) / total : 0;
+  if (req.status === "completed") return { label: "Done", detail: `${fmtT(req.completedAt ?? s.t)} · ${req.outcome ?? ""}`, color: "#10b981", progress, eta: null };
+  if (req.status === "released") return { label: "Released", detail: req.outcome ?? "", color: "#64748b", progress, eta: null };
+  const on = segs.find((g) => {
+    const o = s.robots[g.robotId];
+    return o.currentSegmentId === g.id && o.route?.dest === "segment";
+  });
+  if (on) {
+    const o = s.robots[on.robotId];
+    if (o.route!.kind === "clean") {
+      return { label: o.status === "blocked" ? "Holding" : "Cleaning", detail: `${o.id} on ${on.name}${o.holdReason ? ` · ${o.holdReason.toLowerCase()}` : ""}`, color: "#22d3ee", progress, eta: null };
+    }
+    if (o.status === "idle") return { label: "On site", detail: `${o.id} at ${on.name}`, color: "#7dd3fc", progress, eta: null };
+    const left = o.route!.length - o.route!.progress;
+    return { label: "En route", detail: `${o.id} · ${(left / 1000).toFixed(1)} km to ${on.name}`, color: "#7dd3fc", progress, eta: s.t + left / 1.4 };
+  }
+  const r = s.robots[req.robotId];
+  const down = sim.unavailableReason(r);
+  if (down) return { label: "Held", detail: down, color: "#f59e0b", progress, eta: null };
+  const cand = sim.priorityCandidates(req.segmentIds, req.level, false).find((c) => c.robotId === r.id);
+  const eta = cand?.eta ?? null;
+  let detail: string;
+  if (isDockedRobot(r)) {
+    detail = r.status === "charging" && r.telemetry.battery < 35 ? `${r.id} charging (${Math.round(r.telemetry.battery)}%) before it leaves` : `${r.id} leaving ${s.stations[r.stationId].name}`;
+  } else if (r.status === "returning") {
+    detail = `${r.id} returning to recharge first`;
+  } else {
+    const pos = r.queue.findIndex((q) => req.segmentIds.includes(q.segmentId));
+    const cur = r.currentSegmentId ? s.segments[r.currentSegmentId].name : null;
+    detail = `#${pos + 1} in ${r.id}'s queue${cur ? ` · after ${cur}` : ""}`;
+  }
+  return { label: "Queued", detail, color: "#f59e0b", progress, eta };
+}
+
+function isDockedRobot(r: Robot) {
+  return (r as Robot & { docked?: boolean }).docked === true;
 }

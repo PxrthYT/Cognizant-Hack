@@ -254,7 +254,7 @@ export function buildInitialState(preset: PresetJson, presetId: PresetId, seed =
     version: 1, presetId, presetName: preset.name, seed, dayStart: DAY_START, dayEnd: DAY_END, t: t0, rng: seed * 7919,
     robots, robotOrder, stations, segments, segmentOrder: preset.segments.map((s) => s.id), zones,
     missions, missionOrder, incidents: {}, incidentOrder: [], cases: {}, caseOrder: [],
-    alerts: {}, alertOrder: [], recommendations: {}, recOrder: [], rules: DEFAULT_RULES.map((r) => ({ ...r })),
+    alerts: {}, alertOrder: [], recommendations: {}, recOrder: [], priorityRequests: {}, priorityOrder: [], rules: DEFAULT_RULES.map((r) => ({ ...r })),
     events: [], parked, scripted, counters: {}, lastRuleEval: 0, lastDispatchEval: 0, lastSample: 0,
     operator: "Duty Supervisor",
   };

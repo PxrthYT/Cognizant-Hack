@@ -66,7 +66,7 @@ export default function Analytics() {
           <select className={cn(inputCls, "w-40")} value={f.stationId} onChange={(e) => set("stationId", e.target.value)}><option value="all">All stations</option>{Object.values(s.stations).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
           <select className={cn(inputCls, "w-28")} value={f.robotId} onChange={(e) => set("robotId", e.target.value)}><option value="all">All robots</option>{s.robotOrder.slice(0, 120).map((id) => <option key={id}>{id}</option>)}</select>
           <select className={cn(inputCls, "w-36")} value={f.mission} onChange={(e) => set("mission", e.target.value as MissionKind | "all")}>
-            <option value="all">All missions</option><option value="routine">Routine</option><option value="revisit">Revisit</option><option value="reassignment">Reassignment</option><option value="operator">Operator</option>
+            <option value="all">All missions</option><option value="routine">Routine</option><option value="revisit">Revisit</option><option value="reassignment">Reassignment</option><option value="operator">Operator</option><option value="priority">Priority dispatch</option>
           </select>
           <Button size="md" onClick={exportCsv}><Download size={14} />Export CSV</Button>
           <Button size="md" variant="primary" onClick={() => window.print()}><Printer size={14} />Print report</Button>

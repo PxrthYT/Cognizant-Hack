@@ -1,18 +1,18 @@
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Battery, Crosshair, ExternalLink, Gauge as GaugeIcon, MapPin, Pause, Play, Route as RouteIcon, Undo2, Wrench, X,
+  Battery, Crosshair, ExternalLink, Gauge as GaugeIcon, MapPin, Pause, Play, Route as RouteIcon, Siren, Undo2, Wrench, X,
 } from "lucide-react";
 import { useState } from "react";
 import { bayOf, dockStationOf, fmtT, isDocked } from "@/sim/engine";
 import { dist, intervalTotal } from "@/sim/geo";
-import { CASE_LABEL, fmtDayTime, robotLocation, robotRouteProgress, staleSeconds } from "@/sim/selectors";
+import { CASE_LABEL, fmtDayTime, priorityView, robotLocation, robotRouteProgress, staleSeconds } from "@/sim/selectors";
 import type { Robot, StreetSegment } from "@/sim/types";
 import { useEngine, useSim } from "@/store/sim";
 import { useUi } from "@/store/ui";
 import { toast } from "@/store/toast";
 import { Button, Dialog, Gauge, KV, Pill, Progress, Tag } from "@/components/ui";
 import { CaseStatusPill, RobotStatusPill, SegmentStatusPill, SeverityIcon } from "@/components/common/status";
-import { ROBOT_COLOR, SEGMENT_COLOR, maskPlate, pct } from "@/lib/utils";
+import { PRIORITY_COLOR, ROBOT_COLOR, SEGMENT_COLOR, maskPlate, pct } from "@/lib/utils";
 
 export function Inspector() {
   const sel = useUi((s) => s.selection);
@@ -98,7 +98,7 @@ export function ReassignDialog({ open, onOpenChange, segmentIds, fromRobot }: { 
 function RobotPanel({ id }: { id: string }) {
   const sim = useEngine();
   const act = useSim((s) => s.act);
-  const { follow, navigate, followRobotId, select } = useUi();
+  const { follow, navigate, followRobotId, select, openPriority } = useUi();
   const [reassign, setReassign] = useState(false);
   const r = sim.s.robots[id];
   if (!r) return null;
@@ -133,6 +133,7 @@ function RobotPanel({ id }: { id: string }) {
           : <Button size="xs" disabled={isDocked(r) || stale || r.status === "maintenance"} onClick={() => act((x) => x.pause(id))}><Pause size={12} />Pause</Button>}
         <Button size="xs" disabled={isDocked(r) || stale} onClick={() => act((x) => x.operatorReturn(id))}><Undo2 size={12} />Return to station</Button>
         <Button size="xs" disabled={!remaining.length} onClick={() => setReassign(true)}><RouteIcon size={12} />Reassign route</Button>
+        <Button size="xs" variant="warn" disabled={!!sim.unavailableReason(r)} title={sim.unavailableReason(r) ?? "Send this robot to a street that needs cleaning first"} onClick={() => openPriority({ robotId: id })}><Siren size={12} />Priority street</Button>
         <Button size="xs" variant="warn" disabled={!!r.maintenanceFlag} onClick={() => act((x) => x.flagMaintenance(id, "Operator inspection requested"))}><Wrench size={12} />Flag maintenance</Button>
         <Button size="xs" variant="ghost" onClick={() => { navigate("fleet", id); select(null); }}><GaugeIcon size={12} />Diagnostics<ExternalLink size={11} /></Button>
       </div>
@@ -163,6 +164,27 @@ function RobotPanel({ id }: { id: string }) {
         <KV k="Waste collected today" v={`${r.wasteTodayKg.toFixed(1)} kg`} />
         <KV k="Operating hours (total)" v={`${Math.round(r.operatingHoursTotal + r.operatingSecondsToday / 3600)} h`} />
       </Section>
+      {r.queue.length > 0 && (
+        <Section title={`Work queue (${r.queue.length})`}>
+          <div className="space-y-0.5">
+            {r.queue.map((q, i) => {
+              const g = s.segments[q.segmentId];
+              const rank = sim.taskRank(q);
+              const now = i === 0 && r.currentSegmentId === q.segmentId && !isDocked(r);
+              const c = rank > 1 ? PRIORITY_COLOR.urgent : PRIORITY_COLOR.high;
+              return (
+                <button key={`${q.segmentId}:${q.missionId}:${i}`} type="button" onClick={() => select({ kind: "segment", id: q.segmentId })} className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-elevated">
+                  <span className="num w-4 text-[11px] text-ink-3">{i + 1}</span>
+                  <span className="flex-1 truncate text-[12px]">{g.name}</span>
+                  {q.revisit && <Tag tone="neutral">Revisit</Tag>}
+                  {rank > 0 && <span className="rounded px-1 text-[9.5px] font-bold uppercase" style={{ color: c, background: `${c}22` }}>{rank > 1 ? "Urgent" : "High"}</span>}
+                  {now && <span className="text-[10.5px] text-accent">now</span>}
+                </button>
+              );
+            })}
+          </div>
+        </Section>
+      )}
       <Section title={`Assigned segments (${prog.segments.length})`}>
         <div className="space-y-1">
           {prog.segments.map((g) => {
@@ -189,6 +211,7 @@ function SegmentPanel({ id }: { id: string }) {
   const select = useUi((s) => s.select);
   const flyTo = useUi((s) => s.flyTo);
   const masked = useUi((s) => s.settings.maskPlates);
+  const openPriority = useUi((s) => s.openPriority);
   const [reassign, setReassign] = useState(false);
   const seg: StreetSegment | undefined = sim.s.segments[id];
   if (!seg) return null;
@@ -196,6 +219,10 @@ function SegmentPanel({ id }: { id: string }) {
   const status = sim.segmentStatus(seg);
   const blockedOpen = seg.blocked.filter((b) => !b.resolved);
   const revisit = s.missionOrder.map((m) => s.missions[m]).find((m) => m.kind === "revisit" && m.segmentIds.includes(id) && (m.status === "scheduled" || m.status === "active"));
+  const prio = seg.priorityRequestId ? s.priorityRequests[seg.priorityRequestId] : undefined;
+  const prioActive = prio?.status === "active" ? prio : undefined;
+  const prioView = prioActive ? priorityView(sim, prioActive) : null;
+  const prioBlock = sim.segmentPriorityBlock(seg);
   return (
     <>
       <Head kind="Street segment" title={seg.name} right={<SegmentStatusPill status={status} />} sub={<><span className="mono">{seg.id}</span> · {seg.district}</>} />
@@ -207,11 +234,24 @@ function SegmentPanel({ id }: { id: string }) {
         <div className="mt-2 flex gap-1.5">
           <Button size="xs" onClick={() => flyTo({ bounds: bounds(seg.coords) })}><MapPin size={12} />Zoom to</Button>
           <Button size="xs" onClick={() => setReassign(true)} disabled={status === "cleaned"}><RouteIcon size={12} />Reassign</Button>
+          {!prioActive && <Button size="xs" variant="warn" disabled={!!prioBlock} title={prioBlock ?? "Clean this street before the rest of the schedule"} onClick={() => openPriority({ segmentId: id })}><Siren size={12} />Prioritize</Button>}
           {blockedOpen.length > 0 && !revisit && (
             <Button size="xs" variant="warn" onClick={() => { act((x) => x.scheduleRevisit(id, seg.robotId, x.s.t + 1800)); toast("Revisit scheduled", `${seg.name} in 30 min`, "success"); }}>Schedule revisit</Button>
           )}
         </div>
       </div>
+      {prioActive && prioView && (
+        <div className="mx-4 mb-3 rounded-lg border px-3 py-2.5" style={{ borderColor: `${PRIORITY_COLOR[prioActive.level]}66`, background: `${PRIORITY_COLOR[prioActive.level]}10` }}>
+          <div className="flex items-center gap-2">
+            <Siren size={13} style={{ color: PRIORITY_COLOR[prioActive.level] }} />
+            <span className="text-[12px] font-semibold">{prioActive.level === "urgent" ? "Urgent" : "High"} priority · {prioActive.id}</span>
+            <span className="ml-auto text-[11px] text-ink-3">{prioView.label}</span>
+          </div>
+          <div className="mt-1 text-[11.5px] text-ink-2">{prioActive.reason}{prioActive.note ? ` · ${prioActive.note}` : ""}</div>
+          <div className="text-[11px] text-ink-3">{prioView.detail} · ordered {fmtT(prioActive.createdAt)} by {prioActive.createdBy}</div>
+          <Button size="xs" variant="ghost" className="-ml-1.5 mt-1.5" onClick={() => { act((x) => x.releasePriority(prioActive.id)); toast("Priority released", `${prioActive.street} returns to normal order`, "info"); }}><Undo2 size={12} />Release priority</Button>
+        </div>
+      )}
       <Section title="Details">
         <KV k="Length" v={`${Math.round(seg.length)} m`} />
         <KV k="Assigned robot" v={<button type="button" className="mono text-accent hover:underline" onClick={() => select({ kind: "robot", id: seg.robotId })}>{seg.robotId}</button>} />

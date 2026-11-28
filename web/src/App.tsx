@@ -3,6 +3,7 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { Topbar } from "@/components/layout/Topbar";
 import { CommandPalette, DemoPanel, Toaster } from "@/components/layout/Overlays";
 import { Inspector } from "@/components/inspector/Inspector";
+import { PriorityDispatchDialog } from "@/components/dispatch/PriorityDispatch";
 import { TipProvider } from "@/components/ui";
 import { useSim } from "@/store/sim";
 import { useUi } from "@/store/ui";
@@ -64,6 +65,7 @@ export default function App() {
         </div>
       </div>
       <CommandPalette />
+      <PriorityDispatchDialog />
       <Toaster />
     </TipProvider>
   );

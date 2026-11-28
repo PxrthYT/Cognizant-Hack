@@ -1,8 +1,9 @@
-import { Lightbulb, Plus } from "lucide-react";
+import { Lightbulb, Plus, Siren } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CityMap, MapLegend } from "@/components/map/CityMap";
 import { Button, Dialog, Empty, Field, Panel, Pill, Progress, Segmented, Tag, inputCls } from "@/components/ui";
 import { SegmentStatusPill } from "@/components/common/status";
+import { PriorityQueuePanel } from "@/components/dispatch/PriorityDispatch";
 import { fmtT } from "@/sim/engine";
 import type { Mission, MissionStatus } from "@/sim/types";
 import { useEngine, useSim } from "@/store/sim";
@@ -17,6 +18,7 @@ export default function Missions() {
   const sim = useEngine();
   const act = useSim((x) => x.act);
   const select = useUi((x) => x.select);
+  const openPriority = useUi((x) => x.openPriority);
   const s = sim.s;
   const [view, setView] = useState<"timeline" | "cards">("timeline");
   const [creating, setCreating] = useState(false);
@@ -44,6 +46,7 @@ export default function Missions() {
           </div>
           <div className="ml-auto flex items-center gap-2">
             <Segmented value={view} onChange={setView} options={[{ value: "timeline", label: "Timeline" }, { value: "cards", label: "Cards" }]} />
+            <Button variant="warn" size="md" onClick={() => openPriority()}><Siren size={14} />Priority dispatch</Button>
             <Button variant="primary" size="md" onClick={() => setCreating(true)}><Plus size={14} />New assignment</Button>
           </div>
         </div>
@@ -62,7 +65,7 @@ export default function Missions() {
                 </div>
                 {rows.map((m) => (
                   <div key={m.id} className="flex items-center gap-2 py-[3px]">
-                    <span className="mono w-[78px] shrink-0 truncate text-[11px] text-ink-2">{m.robotId}{m.kind !== "routine" && <span className="ml-1 text-ink-3">{m.kind === "revisit" ? "RV" : m.kind === "reassignment" ? "RA" : "OP"}</span>}</span>
+                    <span className="mono w-[78px] shrink-0 truncate text-[11px] text-ink-2">{m.robotId}{m.kind !== "routine" && <span className="ml-1 text-ink-3">{m.kind === "revisit" ? "RV" : m.kind === "reassignment" ? "RA" : m.kind === "priority" ? "PR" : "OP"}</span>}</span>
                     <div className="relative h-5 flex-1 rounded bg-surface">
                       {[8, 10, 12, 14, 16, 18, 20].map((h) => <span key={h} className="absolute inset-y-0 w-px bg-line/70" style={{ left: x(h * 3600) }} />)}
                       <button type="button" onClick={() => setHighlight(m.segmentIds)} title={`${m.name} · ${fmtT(m.window.start)}-${fmtT(m.window.end)} · ${m.status}`}
@@ -77,7 +80,7 @@ export default function Missions() {
                 <div className="relative ml-[84px] mt-1 h-0"><span className="absolute -top-[calc(var(--rows,0)*1px)] h-0 w-px" /></div>
                 <div className="mt-3 flex flex-wrap gap-3 pl-[84px] text-[10.5px] text-ink-3">
                   {Object.entries(MCOLOR).map(([k, c]) => <span key={k} className="inline-flex items-center gap-1"><span className="h-2 w-3 rounded-sm" style={{ background: c }} />{k}</span>)}
-                  <span>Bar fill = cleaned length · click a bar to highlight its streets on the map · RV revisit · RA reassignment · OP operator</span>
+                  <span>Bar fill = cleaned length · click a bar to highlight its streets on the map · RV revisit · RA reassignment · OP operator · PR priority dispatch</span>
                 </div>
               </div>
             ) : (
@@ -97,6 +100,7 @@ export default function Missions() {
       </div>
 
       <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+        <PriorityQueuePanel onHighlight={setHighlight} />
         <Panel title="Dispatch recommendations" icon={<Lightbulb size={14} />} sub="Rules-based engine. Every recommendation shows its reason." actions={<Tag tone="neutral">Rules, not ML</Tag>}>
           <div className="space-y-2 p-2.5">
             {!recs.length && <Empty>No open recommendations.</Empty>}

@@ -31,8 +31,8 @@ export interface DayRecord {
   partial: boolean;            // today, still in progress
 }
 
-export type MissionKind = "routine" | "revisit" | "reassignment" | "operator";
-const KINDS: MissionKind[] = ["routine", "revisit", "reassignment", "operator"];
+export type MissionKind = "routine" | "revisit" | "reassignment" | "operator" | "priority";
+const KINDS: MissionKind[] = ["routine", "revisit", "reassignment", "operator", "priority"];
 
 function dateOf(day: number) {
   const d = new Date();
