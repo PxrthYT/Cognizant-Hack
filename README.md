@@ -35,6 +35,6 @@ Start the vision bridge from the repository root in a second terminal. On a fres
 
 Open **Hardware Prototype → Connect camera**. Detection starts automatically. Green boxes mark debris, amber boxes mark potential obstacles such as people and vehicles, and cyan boxes mark other recognized objects. **Live debris and object detection** toggles analysis while keeping the camera connected. Webcam frames are processed on this computer.
 
-The repository includes `models/pretrain.pt` for debris and `yolo11n.pt` for general objects. See the [model credits](models/README.md) for provenance and licensing.
+The repository includes `models/floor.pt` for debris (leaves, paper confetti, other litter), the earlier `models/pretrain.pt`, and `yolo11n.pt` for general objects. See the [model credits](models/README.md) for provenance and licensing.
 
 The camera panel shows **Steering guidance** for the manual RC controller. It uses the left, center, and right regions of the camera image to suggest a turn around a detected obstacle or guide the robot toward debris. It recommends stopping when the route is blocked and holding position when the camera result is stale. The region thresholds are in `config.yaml`.

@@ -157,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--origin", action="append", default=[], help="Additional dashboard origin to allow")
-    parser.add_argument("--debris-weights", type=Path, default=ROOT / "models" / "pretrain.pt")
+    parser.add_argument("--debris-weights", type=Path, default=ROOT / "models" / "floor.pt")
     parser.add_argument("--object-weights", type=Path, default=ROOT / "yolo11n.pt")
     parser.add_argument("--debris-confidence", type=float, default=0.25)
     parser.add_argument("--device", default="auto", help="auto, cpu, mps, or a CUDA device index")

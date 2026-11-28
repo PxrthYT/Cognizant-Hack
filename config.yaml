@@ -9,7 +9,7 @@ camera:
 detector:
   type: segmenter     # segmenter | yolo
   confidence: 0.35
-  model_path: models/pretrain.pt
+  model_path: models/floor.pt
   device: auto        # auto | cpu | cuda | mps
 
 regions:              # fractions of frame width for left/centre/right steering
